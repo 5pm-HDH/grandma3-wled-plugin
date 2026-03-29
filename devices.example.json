@@ -1,0 +1,14 @@
+{
+  "devices": [
+    {
+      "name": "Stage Strip Left",
+      "host": "192.168.1.60",
+      "segment": 0
+    },
+    {
+      "name": "Stage Strip Right",
+      "host": "wled-right.local",
+      "segment": 0
+    }
+  ]
+}

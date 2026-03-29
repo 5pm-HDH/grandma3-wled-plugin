@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<GMA3 DataVersion="0.8.84.0">
+    <UserPlugin Name="WLED" Version="0.1.0.0" Path="wled">
+        <ComponentLua Name="wled" FileName="wled.lua" />
+    </UserPlugin>
+</GMA3>
