@@ -24,6 +24,7 @@ from pathlib import Path
 
 config_path = Path(os.environ["CONFIG_PATH"])
 python_bin = os.environ["PYTHON_BIN"]
+resolved_python = str(Path(__import__("sys").executable).resolve())
 
 if config_path.exists():
     data = json.loads(config_path.read_text(encoding="utf-8"))
@@ -34,7 +35,7 @@ if not isinstance(data, dict):
     raise SystemExit("Existing config is not a JSON object")
 
 data.setdefault("settings", {})
-data["settings"]["python"] = python_bin
+data["settings"]["python"] = resolved_python or python_bin
 data["settings"].setdefault("timeout_ms", 3000)
 data["settings"].setdefault("server_host", "127.0.0.1")
 data["settings"].setdefault("server_port", 9124)
@@ -47,7 +48,7 @@ PY
 echo
 echo "Install complete."
 echo "Plugin files: $TARGET_DIR"
-echo "Python: $PYTHON_BIN"
+echo "Python: $("${PYTHON_BIN}" -c 'import sys; print(sys.executable)')"
 echo
 echo "Next steps:"
 echo "1. Import $TARGET_DIR/wled.xml in grandMA3 onPC if needed."

@@ -44,7 +44,12 @@ def error_payload(message: str, **extra: Any) -> dict[str, Any]:
 
 
 def print_payload(payload: dict[str, Any]) -> int:
-    print(json.dumps(payload, indent=2, sort_keys=True))
+    try:
+        if sys.stdout is not None and not sys.stdout.closed:
+            sys.stdout.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+            sys.stdout.flush()
+    except Exception:
+        pass
     return 0 if payload.get("ok") else 1
 
 

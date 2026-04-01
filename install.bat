@@ -23,12 +23,15 @@ copy /Y "%SOURCE_DIR%\wled_bridge.py" "%TARGET_DIR%\" >nul || goto :error
 echo Writing/updating plugin config: %CONFIG_PATH%
 set "CONFIG_PATH_PY=%CONFIG_PATH%"
 set "PYTHON_BIN_PY=%PYTHON_BIN%"
-"%PYTHON_BIN%" -c "import json, os; from pathlib import Path; config_path = Path(os.environ['CONFIG_PATH_PY']); python_bin = os.environ['PYTHON_BIN_PY']; data = json.loads(config_path.read_text(encoding='utf-8')) if config_path.exists() else {}; assert isinstance(data, dict), 'Existing config is not a JSON object'; data.setdefault('settings', {}); data['settings']['python'] = python_bin; data['settings'].setdefault('timeout_ms', 3000); data['settings'].setdefault('server_host', '127.0.0.1'); data['settings'].setdefault('server_port', 9124); data.setdefault('devices', []); data.setdefault('active_device', None); config_path.write_text(json.dumps(data, indent=2, sort_keys=True) + '\n', encoding='utf-8')" || goto :error
+for /f "usebackq delims=" %%I in (`"%PYTHON_BIN%" -c "import sys; print(sys.executable)"`) do set "RESOLVED_PYTHON=%%I"
+if not defined RESOLVED_PYTHON set "RESOLVED_PYTHON=%PYTHON_BIN%"
+set "RESOLVED_PYTHON_PY=%RESOLVED_PYTHON%"
+"%PYTHON_BIN%" -c "import json, os; from pathlib import Path; config_path = Path(os.environ['CONFIG_PATH_PY']); python_bin = os.environ['RESOLVED_PYTHON_PY']; data = json.loads(config_path.read_text(encoding='utf-8')) if config_path.exists() else {}; assert isinstance(data, dict), 'Existing config is not a JSON object'; data.setdefault('settings', {}); data['settings']['python'] = python_bin; data['settings'].setdefault('timeout_ms', 3000); data['settings'].setdefault('server_host', '127.0.0.1'); data['settings'].setdefault('server_port', 9124); data.setdefault('devices', []); data.setdefault('active_device', None); config_path.write_text(json.dumps(data, indent=2, sort_keys=True) + '\n', encoding='utf-8')" || goto :error
 
 echo.
 echo Install complete.
 echo Plugin files: %TARGET_DIR%
-echo Python: %PYTHON_BIN%
+echo Python: %RESOLVED_PYTHON%
 echo.
 echo Next steps:
 echo 1. Import %TARGET_DIR%\wled.xml in grandMA3 onPC if needed.

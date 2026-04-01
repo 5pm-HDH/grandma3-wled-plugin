@@ -142,16 +142,18 @@ local function shell_quote(value)
     return "'" .. text .. "'"
 end
 
-local function server_python_path()
+local function server_python_candidates()
     local config = load_config()
     local python_path = tostring(config.settings.python or (IS_WINDOWS and "python" or "python3"))
+    local candidates = {}
     if IS_WINDOWS then
         local pythonw_path = string.gsub(python_path, "python%.exe$", "pythonw.exe")
         if pythonw_path ~= python_path and file_exists(pythonw_path) then
-            return pythonw_path
+            table.insert(candidates, pythonw_path)
         end
     end
-    return python_path
+    table.insert(candidates, python_path)
+    return candidates
 end
 
 local function show_message(title, message)
@@ -245,11 +247,25 @@ local function run_shell_command(command, is_async)
     end
 end
 
-local function run_server_start_command(command)
+local function run_server_start_command(command, mode)
     if IS_WINDOWS then
-        append_debug_log("shell server-start windows direct: " .. command)
-        os.execute(command)
-        return
+        if mode == "direct" then
+            append_debug_log("shell server-start windows direct: " .. command)
+            os.execute(command)
+            return
+        end
+        if mode == "cmd" then
+            local wrapped = "cmd /c " .. shell_quote(command)
+            append_debug_log("shell server-start windows cmd: " .. wrapped)
+            os.execute(wrapped)
+            return
+        end
+        if mode == "start" then
+            local wrapped = "cmd /c start \"\" /b cmd /c " .. shell_quote(command)
+            append_debug_log("shell server-start windows start: " .. wrapped)
+            os.execute(wrapped)
+            return
+        end
     end
     run_shell_command(command, false)
 end
@@ -264,9 +280,8 @@ local function build_server_url(path)
     return "http://" .. host .. ":" .. tostring(port) .. path
 end
 
-local function build_server_start_command()
+local function build_server_start_command(python_path)
     local config = load_config()
-    local python_path = server_python_path()
     local server_host = tostring(config.settings.server_host or "127.0.0.1")
     local server_port = tostring(config.settings.server_port or 9124)
     return shell_quote(python_path)
@@ -342,14 +357,25 @@ local function ensure_server_running()
         return true
     end
 
-    local command = build_server_start_command()
-    append_debug_log("start server: " .. command)
-    run_server_start_command(command)
+    local candidates = server_python_candidates()
+    local candidate_count = #candidates
+    local start_modes = IS_WINDOWS and { "direct", "cmd", "start" } or { "direct" }
+    for index, python_path in ipairs(candidates) do
+        local command = build_server_start_command(python_path)
+        for mode_index, mode in ipairs(start_modes) do
+            append_debug_log("start server via " .. python_path .. " using " .. mode .. ": " .. command)
+            run_server_start_command(command, mode)
 
-    for _ = 1, 50 do
-        sleep_short(0.1)
-        if server_is_healthy(0.2) then
-            return true
+            local attempts = 12
+            if index == candidate_count and mode_index == #start_modes then
+                attempts = 35
+            end
+            for _ = 1, attempts do
+                sleep_short(0.1)
+                if server_is_healthy(0.2) then
+                    return true
+                end
+            end
         end
     end
 
@@ -475,30 +501,24 @@ local function import_devices_ui()
 end
 
 local function add_device_ui()
-    local result = MessageBox({
-        title = "Add WLED Device",
-        message = "Enter a device name, hostname/IP, and optional default segment",
-        commands = {
-            { value = 1, name = "Save" },
-            { value = 0, name = "Cancel" },
-        },
-        inputs = {
-            { name = "Name", value = "" },
-            { name = "Host", value = "" },
-            { name = "Segment", value = "", whiteFilter = "0123456789" },
-        },
-    })
-
-    if result.success ~= true or result.result == 0 then
+    local name = TextInput("Device name", "")
+    if not name or name == "" then
         return
     end
 
+    local host = TextInput("Hostname or IP", "")
+    if not host or host == "" then
+        return
+    end
+
+    local segment = TextInput("Default segment (optional)", "")
+
     local options = {
-        { flag = "--name", value = result.inputs["Name"] or "" },
-        { flag = "--host", value = result.inputs["Host"] or "" },
+        { flag = "--name", value = name },
+        { flag = "--host", value = host },
     }
-    if result.inputs["Segment"] and result.inputs["Segment"] ~= "" then
-        table.insert(options, { flag = "--segment", value = result.inputs["Segment"] })
+    if segment and segment ~= "" then
+        table.insert(options, { flag = "--segment", value = segment })
     end
 
     local payload = helper_call("add-device", options)
