@@ -4,13 +4,10 @@ This repository contains a `grandMA3 onPC` plugin that controls [WLED](https://g
 
 The plugin uses:
 
-- `wled/wled.lua` for the grandMA3 UI, macro command parsing, and localhost bridge communication
-- `wled/wled_bridge.py` for WLED HTTP requests, config management, and the local bridge server
+- `wled/wled.lua` for the grandMA3 UI, config management, macro command parsing, and direct WLED HTTP/JSON control
 - `wled/wled.xml` as the importable grandMA3 plugin definition
 
-No third-party Python packages are required.
-
-The Lua plugin talks to the helper over a local HTTP bridge on `127.0.0.1:9124` by default. If the bridge is not running, the plugin starts it automatically.
+No Python runtime is required for the plugin itself.
 
 ## Features
 
@@ -29,7 +26,6 @@ The Lua plugin talks to the helper over a local HTTP bridge on `127.0.0.1:9124` 
 
 - `wled/wled.lua`
 - `wled/wled.xml`
-- `wled/wled_bridge.py`
 - `install.sh`
 - `install.bat`
 - `devices.example.json`
@@ -56,20 +52,18 @@ Default Windows target:
 
 `C:\ProgramData\MALightingTechnology\gma3_library\datapools\plugins\wled\`
 
-If needed, override the target base or Python executable.
+If needed, override the target base.
 
 macOS / Linux:
 
 ```bash
 GMA3_PLUGIN_BASE="$HOME/MALightingTechnology/gma3_library/datapools/plugins" ./install.sh
-PYTHON_BIN=/opt/homebrew/bin/python3 ./install.sh
 ```
 
 Windows:
 
 ```bat
 set GMA3_PLUGIN_BASE=C:\ProgramData\MALightingTechnology\gma3_library\datapools\plugins
-set PYTHON_BIN=python
 install.bat
 ```
 
@@ -146,22 +140,13 @@ Notes:
 
 ## How It Maps To WLED
 
-The helper exposes a local HTTP bridge for grandMA3 and talks directly to WLED's JSON API behind that:
+The Lua plugin talks directly to WLED's JSON API:
 
 - `GET /json/state`, `GET /json/info`, `GET /json/eff`, `GET /json/pal`
 - `POST /json/state` for on/off, brightness, color, preset, and effect changes
-
-Local bridge endpoints:
-
-- `GET /health`
-- `POST /dispatch`
 
 WLED's older `/win` HTTP API still exists, but WLED recommends the JSON API for new integrations because it handles newer features like segments, presets, and playlists more cleanly.
 
 ## Verification
 
-The Python helper is designed to be testable outside grandMA3. This repository includes a mock-WLED plus bridge smoke test:
-
-```bash
-python3 smoke_test.py
-```
+The direct-Lua version is syntax-checked locally, but the actual device calls still need to be exercised inside grandMA3 onPC.

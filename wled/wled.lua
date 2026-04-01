@@ -25,7 +25,7 @@ local function detect_plugin_dir()
     }
 
     for _, candidate in ipairs(candidates) do
-        if file_exists(join_path(candidate, "wled_bridge.py")) then
+        if file_exists(join_path(candidate, "wled.lua")) then
             return candidate
         end
     end
@@ -35,9 +35,7 @@ end
 
 local PLUGIN_DIR = detect_plugin_dir()
 local CONFIG_PATH = join_path(PLUGIN_DIR, "wled_config.json")
-local BRIDGE_PATH = join_path(PLUGIN_DIR, "wled_bridge.py")
 local DEBUG_LOG_PATH = join_path(PLUGIN_DIR, "wled_debug.log")
-local SERVER_LOG_PATH = join_path(PLUGIN_DIR, "wled_bridge_server.log")
 
 local function ensure_plugin_dir()
     CreateDirectoryRecursive(PLUGIN_DIR)
@@ -142,20 +140,6 @@ local function shell_quote(value)
     return "'" .. text .. "'"
 end
 
-local function server_python_candidates()
-    local config = load_config()
-    local python_path = tostring(config.settings.python or (IS_WINDOWS and "python" or "python3"))
-    local candidates = {}
-    if IS_WINDOWS then
-        local pythonw_path = string.gsub(python_path, "python%.exe$", "pythonw.exe")
-        if pythonw_path ~= python_path and file_exists(pythonw_path) then
-            table.insert(candidates, pythonw_path)
-        end
-    end
-    table.insert(candidates, python_path)
-    return candidates
-end
-
 local function show_message(title, message)
     MessageBox({
         title = title,
@@ -173,6 +157,99 @@ end
 
 local function show_success(message)
     Printf("WLED: " .. tostring(message))
+end
+
+local function ok_payload(message, extra)
+    local payload = extra or {}
+    payload.ok = true
+    payload.message = message
+    return payload
+end
+
+local function error_payload(message, extra)
+    local payload = extra or {}
+    payload.ok = false
+    payload.message = message
+    return payload
+end
+
+local function trim(value)
+    local text = tostring(value or "")
+    text = string.gsub(text, "^%s+", "")
+    text = string.gsub(text, "%s+$", "")
+    return text
+end
+
+local function sort_devices(devices)
+    table.sort(devices, function(left, right)
+        return string.lower(left.name) < string.lower(right.name)
+    end)
+    return devices
+end
+
+local function normalize_segment(value)
+    if value == nil or value == "" or value == "-1" or value == -1 then
+        return nil
+    end
+    local segment = tonumber(value)
+    if segment == nil then
+        error("Segment must be a number")
+    end
+    if segment < 0 then
+        error("Segment must be >= 0")
+    end
+    return math.floor(segment)
+end
+
+local function normalize_device(data)
+    local host = trim(data.host or data.url or data.ip or data.address)
+    if host == "" then
+        return nil
+    end
+    local name = trim(data.name or data.label or host)
+    if name == "" then
+        return nil
+    end
+    local device = {
+        name = name,
+        host = host,
+    }
+    local segment = normalize_segment(data.segment or data.default_segment)
+    if segment ~= nil then
+        device.segment = segment
+    end
+    return device
+end
+
+local function dedupe_devices(devices)
+    local merged = {}
+    for _, device in ipairs(devices) do
+        merged[string.lower(device.name)] = device
+    end
+
+    local deduped = {}
+    for _, device in pairs(merged) do
+        table.insert(deduped, device)
+    end
+    return sort_devices(deduped)
+end
+
+local function normalize_base_url(host)
+    local text = trim(host)
+    if text == "" then
+        error("Device host is empty")
+    end
+    if not string.find(text, "://", 1, true) then
+        text = "http://" .. text
+    end
+    while string.len(text) > 0 and string.sub(text, -1) == "/" do
+        text = string.sub(text, 1, -2)
+    end
+    return text
+end
+
+local function endpoint_url(device, path)
+    return normalize_base_url(device.host) .. path
 end
 
 local function parse_cli_string(input)
@@ -223,81 +300,7 @@ local function parse_cli_string(input)
     return command, params
 end
 
-local function run_shell_command(command, is_async)
-    if IS_WINDOWS then
-        if is_async then
-            local wrapped = "cmd /c start \"\" /b cmd /c " .. shell_quote(command)
-            append_debug_log("shell async windows: " .. wrapped)
-            os.execute(wrapped)
-        else
-            local wrapped = "cmd /c " .. shell_quote(command)
-            append_debug_log("shell sync windows: " .. wrapped)
-            os.execute(wrapped)
-        end
-        return
-    end
-
-    if is_async then
-        local wrapped = "(" .. command .. ") >/dev/null 2>&1 &"
-        append_debug_log("shell async: " .. wrapped)
-        os.execute(wrapped)
-    else
-        append_debug_log("shell sync: " .. command)
-        os.execute(command)
-    end
-end
-
-local function run_server_start_command(command, mode)
-    if IS_WINDOWS then
-        if mode == "direct" then
-            append_debug_log("shell server-start windows direct: " .. command)
-            os.execute(command)
-            return
-        end
-        if mode == "cmd" then
-            local wrapped = "cmd /c " .. shell_quote(command)
-            append_debug_log("shell server-start windows cmd: " .. wrapped)
-            os.execute(wrapped)
-            return
-        end
-        if mode == "start" then
-            local wrapped = "cmd /c start \"\" /b cmd /c " .. shell_quote(command)
-            append_debug_log("shell server-start windows start: " .. wrapped)
-            os.execute(wrapped)
-            return
-        end
-    end
-    run_shell_command(command, false)
-end
-
-local function get_server_settings()
-    local config = load_config()
-    return tostring(config.settings.server_host or "127.0.0.1"), tonumber(config.settings.server_port) or 9124
-end
-
-local function build_server_url(path)
-    local host, port = get_server_settings()
-    return "http://" .. host .. ":" .. tostring(port) .. path
-end
-
-local function build_server_start_command(python_path)
-    local config = load_config()
-    local server_host = tostring(config.settings.server_host or "127.0.0.1")
-    local server_port = tostring(config.settings.server_port or 9124)
-    return shell_quote(python_path)
-        .. " "
-        .. shell_quote(BRIDGE_PATH)
-        .. " --config "
-        .. shell_quote(CONFIG_PATH)
-        .. " spawn-server --host "
-        .. shell_quote(server_host)
-        .. " --port "
-        .. shell_quote(server_port)
-        .. " --log-path "
-        .. shell_quote(SERVER_LOG_PATH)
-end
-
-local function http_json_request(method, path, payload, timeout)
+local function http_json_request(method, url, payload, timeout)
     local body = payload and json.encode(payload) or ""
     local response_chunks = {}
     local headers = {
@@ -313,7 +316,7 @@ local function http_json_request(method, path, payload, timeout)
     local old_timeout = http.TIMEOUT
     http.TIMEOUT = timeout or 1
     local ok, req_ok, code = pcall(http.request, {
-        url = build_server_url(path),
+        url = url,
         method = method,
         headers = headers,
         source = source,
@@ -328,82 +331,402 @@ local function http_json_request(method, path, payload, timeout)
     local status_code = tonumber(code) or 0
     local raw = table.concat(response_chunks)
     if not req_ok and raw == "" then
-        return { ok = false, message = "Server request failed", status_code = status_code }
+        return nil, "Request failed"
     end
     if raw == "" then
-        return { ok = false, message = "Server returned empty response", status_code = status_code }
+        return nil, "Empty response"
     end
 
     local ok_json, response_payload = pcall(json.decode, raw)
     if not ok_json or type(response_payload) ~= "table" then
-        return { ok = false, message = raw, status_code = status_code }
+        return nil, "Non-JSON response: " .. tostring(raw)
     end
 
-    response_payload.status_code = status_code
+    if status_code < 200 or status_code >= 300 then
+        return nil, "HTTP " .. tostring(status_code) .. " from " .. url
+    end
+
     return response_payload
 end
 
-local function sleep_short(seconds)
-    pcall(coroutine.yield, seconds)
-end
-
-local function server_is_healthy(timeout)
-    local payload = http_json_request("GET", "/health", nil, timeout or 0.15)
-    return payload and payload.ok == true
-end
-
-local function ensure_server_running()
-    if server_is_healthy(0.15) then
-        return true
+local function request_timeout_for(command)
+    if command == "choices" or command == "status" then
+        return 3
     end
+    return 1.5
+end
 
-    local candidates = server_python_candidates()
-    local candidate_count = #candidates
-    local start_modes = IS_WINDOWS and { "direct", "cmd", "start" } or { "direct" }
-    for index, python_path in ipairs(candidates) do
-        local command = build_server_start_command(python_path)
-        for mode_index, mode in ipairs(start_modes) do
-            append_debug_log("start server via " .. python_path .. " using " .. mode .. ": " .. command)
-            run_server_start_command(command, mode)
+local function request_json(config, device, method, path, payload, timeout)
+    local timeout_ms = tonumber(config.settings.timeout_ms) or 3000
+    local timeout_seconds = timeout or math.max(timeout_ms / 1000.0, 0.2)
+    local response_payload, err = http_json_request(method, endpoint_url(device, path), payload, timeout_seconds)
+    if not response_payload then
+        error("Unable to communicate with " .. device.name .. " at " .. device.host .. ": " .. tostring(err))
+    end
+    return response_payload
+end
 
-            local attempts = 12
-            if index == candidate_count and mode_index == #start_modes then
-                attempts = 35
+local function find_device(config, selector)
+    local target = trim(selector or config.active_device)
+    if target == "" then
+        error("No active device is configured")
+    end
+    local wanted = string.lower(target)
+    for _, device in ipairs(config.devices or {}) do
+        if string.lower(device.name) == wanted or string.lower(device.host) == wanted then
+            return device
+        end
+    end
+    error("Device not found: " .. target)
+end
+
+local function resolve_devices(config, selector)
+    local text = trim(selector)
+    if text == "*" or string.lower(text) == "all" then
+        if not config.devices or #config.devices == 0 then
+            error("No devices are configured")
+        end
+        return config.devices
+    end
+    return { find_device(config, selector) }
+end
+
+local function selected_segment(device, override)
+    if override ~= nil and override ~= "" then
+        return normalize_segment(override)
+    end
+    return normalize_segment(device.segment)
+end
+
+local function target_segment(state, segment_id)
+    local segments = state.seg or {}
+    if type(segments) ~= "table" or #segments == 0 then
+        return nil
+    end
+    if segment_id ~= nil then
+        for _, segment in ipairs(segments) do
+            if segment.id == segment_id then
+                return segment
             end
-            for _ = 1, attempts do
-                sleep_short(0.1)
-                if server_is_healthy(0.2) then
-                    return true
-                end
+        end
+        error("Segment " .. tostring(segment_id) .. " was not found on the device")
+    end
+    local mainseg = state.mainseg
+    if type(mainseg) == "number" then
+        for _, segment in ipairs(segments) do
+            if segment.id == mainseg then
+                return segment
             end
         end
     end
-
-    return false
+    for _, segment in ipairs(segments) do
+        if segment.sel == true then
+            return segment
+        end
+    end
+    return segments[1]
 end
 
-local function dispatch_request(command, request, timeout, mode_label)
-    append_debug_log("http " .. mode_label .. " dispatch: " .. json.encode(request))
-    local payload = http_json_request("POST", "/dispatch", request, timeout)
-    local status_code = tonumber(payload and payload.status_code) or 0
-    if status_code ~= 0 then
-        return payload
+local function filtered_choices(names)
+    local output = {}
+    for index, item in ipairs(names or {}) do
+        local name = tostring(item)
+        if name ~= "RSVD" and name ~= "-" then
+            table.insert(output, { id = index - 1, name = name })
+        end
     end
-
-    append_debug_log("http " .. mode_label .. " dispatch failed before health check: " .. tostring(payload and payload.message or "unknown error"))
-    if not ensure_server_running() then
-        return { ok = false, message = "WLED server failed to start" }
-    end
-
-    append_debug_log("http " .. mode_label .. " dispatch retry: " .. json.encode(request))
-    return http_json_request("POST", "/dispatch", request, timeout)
+    return output
 end
 
-local function request_timeout_for(command)
-    if command == "list" or command == "status" or command == "choices" or command == "import-devices" or command == "add-device" or command == "remove-device" or command == "select" then
-        return 3
+local function resolve_choice_id(choices, value, label)
+    local numeric = tonumber(value)
+    if numeric ~= nil then
+        return math.floor(numeric)
     end
-    return 0.5
+    local text = trim(value)
+    if text == "" then
+        error("Missing " .. label)
+    end
+    local wanted = string.lower(text)
+    for _, choice in ipairs(choices or {}) do
+        if string.lower(choice.name) == wanted then
+            return choice.id
+        end
+    end
+    error("Unknown " .. label .. ": " .. text)
+end
+
+local function fetch_choices(config, device)
+    local effects = request_json(config, device, "GET", "/json/eff", nil, 3)
+    local palettes = request_json(config, device, "GET", "/json/pal", nil, 3)
+    return filtered_choices(effects), filtered_choices(palettes)
+end
+
+local function apply_state(config, device, root_changes, segment_changes, segment_id)
+    local payload = {}
+    if root_changes then
+        for key, value in pairs(root_changes) do
+            payload[key] = value
+        end
+    end
+    if segment_changes then
+        local segment_payload = {}
+        for key, value in pairs(segment_changes) do
+            segment_payload[key] = value
+        end
+        if segment_id ~= nil then
+            segment_payload.id = segment_id
+        end
+        payload.seg = { segment_payload }
+    end
+    if next(payload) == nil then
+        error("No state changes were provided")
+    end
+    return request_json(config, device, "POST", "/json/state", payload, request_timeout_for("state"))
+end
+
+local function summarize_status(state, info, effects, palettes, segment_id)
+    local segment = target_segment(state, segment_id)
+    local fx_id = segment and segment.fx or nil
+    local pal_id = segment and segment.pal or nil
+    local effect_name = (type(fx_id) == "number" and effects[fx_id + 1]) or nil
+    local palette_name = (type(pal_id) == "number" and palettes[pal_id + 1]) or nil
+    local primary = nil
+    if segment and type(segment.col) == "table" and type(segment.col[1]) == "table" then
+        primary = segment.col[1]
+    end
+    return {
+        device_name = info.name,
+        version = info.ver,
+        on = state.on,
+        brightness = state.bri,
+        preset = state.ps,
+        playlist = state.pl,
+        segment_id = segment and segment.id or nil,
+        segment_on = segment and segment.on or nil,
+        segment_brightness = segment and segment.bri or nil,
+        effect_id = fx_id,
+        effect_name = effect_name,
+        palette_id = pal_id,
+        palette_name = palette_name,
+        speed = segment and segment.sx or nil,
+        intensity = segment and segment.ix or nil,
+        primary_color = primary,
+    }
+end
+
+local function command_list(config)
+    return ok_payload(
+        tostring(#(config.devices or {})) .. " device(s) configured",
+        { active_device = config.active_device, devices = config.devices or {} }
+    )
+end
+
+local function command_import_devices(config_path, config, import_path)
+    local raw = read_file(import_path)
+    if not raw or raw == "" then
+        return error_payload("Could not read " .. tostring(import_path))
+    end
+    local ok, payload = pcall(json.decode, raw)
+    if not ok or type(payload) ~= "table" then
+        return error_payload("Invalid JSON in " .. tostring(import_path))
+    end
+
+    local entries = payload.devices or payload
+    local devices = {}
+    for _, item in ipairs(entries) do
+        if type(item) == "table" then
+            local device = normalize_device(item)
+            if device ~= nil then
+                table.insert(devices, device)
+            end
+        end
+    end
+    if #devices == 0 then
+        return error_payload("No WLED devices were found in " .. tostring(import_path))
+    end
+
+    config.devices = dedupe_devices(devices)
+    if config.active_device == nil or config.active_device == "" then
+        config.active_device = config.devices[1].name
+    end
+    save_config(config)
+    return ok_payload(
+        "Imported " .. tostring(#config.devices) .. " device(s) from " .. tostring(import_path),
+        { active_device = config.active_device, devices = config.devices }
+    )
+end
+
+local function command_add_device(config, name, host, segment)
+    local device = normalize_device({ name = name, host = host, segment = segment })
+    if device == nil then
+        return error_payload("Unable to parse device details")
+    end
+
+    local devices = {}
+    local wanted_name = string.lower(device.name)
+    local wanted_host = string.lower(device.host)
+    for _, entry in ipairs(config.devices or {}) do
+        if string.lower(entry.name) ~= wanted_name and string.lower(entry.host) ~= wanted_host then
+            table.insert(devices, entry)
+        end
+    end
+    table.insert(devices, device)
+    config.devices = dedupe_devices(devices)
+    config.active_device = device.name
+    save_config(config)
+    return ok_payload("Saved device " .. device.name, { active_device = device.name, device = device })
+end
+
+local function command_remove_device(config, selector)
+    local device = find_device(config, selector)
+    local remaining = {}
+    for _, entry in ipairs(config.devices or {}) do
+        if entry.name ~= device.name then
+            table.insert(remaining, entry)
+        end
+    end
+    config.devices = remaining
+    if config.active_device == device.name then
+        config.active_device = (#remaining > 0) and remaining[1].name or nil
+    end
+    save_config(config)
+    return ok_payload("Removed device " .. device.name, { active_device = config.active_device })
+end
+
+local function command_select(config, selector)
+    local device = find_device(config, selector)
+    config.active_device = device.name
+    save_config(config)
+    return ok_payload("Selected " .. device.name, { active_device = device.name, device = device })
+end
+
+local function command_choices(config, selector)
+    local device = find_device(config, selector)
+    local effects, palettes = fetch_choices(config, device)
+    return ok_payload(
+        "Fetched effects and palettes from " .. device.name,
+        { device = device, effects = effects, palettes = palettes }
+    )
+end
+
+local function command_status(config, selector, segment)
+    local device = find_device(config, selector)
+    local state = request_json(config, device, "GET", "/json/state", nil, 3)
+    local info = request_json(config, device, "GET", "/json/info", nil, 3)
+    local effects = request_json(config, device, "GET", "/json/eff", nil, 3)
+    local palettes = request_json(config, device, "GET", "/json/pal", nil, 3)
+    return ok_payload(
+        "Fetched status for " .. device.name,
+        {
+            device = device,
+            state = state,
+            info = info,
+            summary = summarize_status(state, info, effects or {}, palettes or {}, selected_segment(device, segment)),
+        }
+    )
+end
+
+local function command_onoff(config, selector, turn_on, toggle)
+    local devices = resolve_devices(config, selector)
+    local results = {}
+    for _, device in ipairs(devices) do
+        local root_changes = toggle and { on = "t" } or { on = turn_on }
+        local result = apply_state(config, device, root_changes, nil, nil)
+        table.insert(results, { device = device, result = result })
+    end
+    if toggle then
+        return ok_payload("Toggled " .. tostring(#results) .. " device(s)", { results = results })
+    end
+    return ok_payload((turn_on and "Turned on " or "Turned off ") .. tostring(#results) .. " device(s)", { results = results })
+end
+
+local function command_brightness(config, selector, value, segment, transition)
+    local brightness = tonumber(value)
+    if brightness == nil or brightness < 0 or brightness > 255 then
+        error("Brightness must be between 0 and 255")
+    end
+    local devices = resolve_devices(config, selector)
+    local results = {}
+    for _, device in ipairs(devices) do
+        local seg_id = selected_segment(device, segment)
+        local root_changes = {}
+        if transition ~= nil and transition ~= "" then
+            root_changes.tt = math.floor(tonumber(transition) or 0)
+        end
+        local result
+        if seg_id == nil then
+            root_changes.bri = math.floor(brightness)
+            result = apply_state(config, device, root_changes, nil, nil)
+        else
+            result = apply_state(config, device, root_changes, { bri = math.floor(brightness) }, seg_id)
+        end
+        table.insert(results, { device = device, result = result, segment_id = seg_id })
+    end
+    return ok_payload("Set brightness on " .. tostring(#results) .. " device(s)", { results = results })
+end
+
+local function command_rgb(config, selector, r, g, b, w, segment, transition)
+    local values = {
+        r = tonumber(r),
+        g = tonumber(g),
+        b = tonumber(b),
+        w = tonumber(w) or 0,
+    }
+    for label, value in pairs(values) do
+        if value == nil or value < 0 or value > 255 then
+            error(label .. " must be between 0 and 255")
+        end
+    end
+    local devices = resolve_devices(config, selector)
+    local results = {}
+    local color = { math.floor(values.r), math.floor(values.g), math.floor(values.b), math.floor(values.w) }
+    for _, device in ipairs(devices) do
+        local seg_id = selected_segment(device, segment)
+        local root_changes = { on = true }
+        if transition ~= nil and transition ~= "" then
+            root_changes.tt = math.floor(tonumber(transition) or 0)
+        end
+        local result = apply_state(config, device, root_changes, { col = { color } }, seg_id)
+        table.insert(results, { device = device, result = result, segment_id = seg_id })
+    end
+    return ok_payload("Set RGB on " .. tostring(#results) .. " device(s)", { results = results })
+end
+
+local function command_preset(config, selector, preset_id)
+    local preset = tonumber(preset_id)
+    if preset == nil then
+        error("Preset ID must be numeric")
+    end
+    local devices = resolve_devices(config, selector)
+    local results = {}
+    for _, device in ipairs(devices) do
+        local result = apply_state(config, device, { ps = math.floor(preset) }, nil, nil)
+        table.insert(results, { device = device, result = result })
+    end
+    return ok_payload("Applied preset " .. tostring(math.floor(preset)) .. " to " .. tostring(#results) .. " device(s)", { results = results })
+end
+
+local function command_effect(config, selector, effect, palette, speed, intensity, segment)
+    local devices = resolve_devices(config, selector)
+    local results = {}
+    for _, device in ipairs(devices) do
+        local seg_id = selected_segment(device, segment)
+        local effects, palettes = fetch_choices(config, device)
+        local segment_changes = { fx = resolve_choice_id(effects, effect, "effect") }
+        if palette ~= nil and palette ~= "" then
+            segment_changes.pal = resolve_choice_id(palettes, palette, "palette")
+        end
+        if speed ~= nil and speed ~= "" then
+            segment_changes.sx = math.floor(tonumber(speed) or 0)
+        end
+        if intensity ~= nil and intensity ~= "" then
+            segment_changes.ix = math.floor(tonumber(intensity) or 0)
+        end
+        local result = apply_state(config, device, { on = true }, segment_changes, seg_id)
+        table.insert(results, { device = device, result = result, segment_id = seg_id, changes = segment_changes })
+    end
+    return ok_payload("Applied effect to " .. tostring(#results) .. " device(s)", { results = results })
 end
 
 local function make_request(command, options)
@@ -415,14 +738,66 @@ local function make_request(command, options)
     return request
 end
 
+local function perform_request(request)
+    local config = load_config()
+    local command = request.command
+    if command == "list" then
+        return command_list(config)
+    end
+    if command == "import-devices" then
+        return command_import_devices(CONFIG_PATH, config, request.path)
+    end
+    if command == "add-device" then
+        return command_add_device(config, request.name, request.host, request.segment)
+    end
+    if command == "remove-device" then
+        return command_remove_device(config, request.device)
+    end
+    if command == "select" then
+        return command_select(config, request.device)
+    end
+    if command == "choices" then
+        return command_choices(config, request.device)
+    end
+    if command == "status" then
+        return command_status(config, request.device, request.segment)
+    end
+    if command == "on" then
+        return command_onoff(config, request.device, true, false)
+    end
+    if command == "off" then
+        return command_onoff(config, request.device, false, false)
+    end
+    if command == "toggle" then
+        return command_onoff(config, request.device, false, true)
+    end
+    if command == "brightness" then
+        return command_brightness(config, request.device, request.value, request.segment, request.transition)
+    end
+    if command == "rgb" then
+        return command_rgb(config, request.device, request.r, request.g, request.b, request.w, request.segment, request.transition)
+    end
+    if command == "preset" then
+        return command_preset(config, request.device, request.id)
+    end
+    if command == "effect" then
+        return command_effect(config, request.device, request.effect, request.palette, request.speed, request.intensity, request.segment)
+    end
+    return error_payload("Unknown command: " .. tostring(command))
+end
+
 local function helper_call(command, options)
     local request = make_request(command, options)
-    return dispatch_request(command, request, request_timeout_for(command), "sync")
+    append_debug_log("direct sync dispatch: " .. json.encode(request))
+    local ok, payload = pcall(perform_request, request)
+    if not ok then
+        return error_payload(tostring(payload))
+    end
+    return payload
 end
 
 local function helper_call_async(command, options)
-    local request = make_request(command, options)
-    return dispatch_request(command, request, 0.5, "async")
+    return helper_call(command, options)
 end
 
 local function require_devices()
@@ -473,16 +848,21 @@ local function choose_target(display_handle, title, allow_all)
     return lookup[selected]
 end
 
-local function set_python_path()
+local function set_timeout_ms()
     local config = load_config()
-    local current = config.settings.python or (IS_WINDOWS and "python" or "python3")
-    local value = TextInput("Python executable path", current)
+    local current = tostring(config.settings.timeout_ms or 3000)
+    local value = TextInput("HTTP timeout in ms", current)
     if not value or value == "" then
         return
     end
-    config.settings.python = value
+    local timeout_ms = tonumber(value)
+    if timeout_ms == nil or timeout_ms <= 0 then
+        show_error("Timeout must be a positive number")
+        return
+    end
+    config.settings.timeout_ms = math.floor(timeout_ms)
     save_config(config)
-    show_success("Saved Python path: " .. value)
+    show_success("Saved timeout: " .. tostring(config.settings.timeout_ms) .. "ms")
 end
 
 local function import_devices_ui()
@@ -926,7 +1306,7 @@ Plugin "WLED" "rgb device='Stage Strip' r=255 g=80 b=0 w=0 segment=0"
 Plugin "WLED" "preset device='Stage Strip' id=5"
 Plugin "WLED" "effect device='Stage Strip' effect='Rainbow' palette='Default' speed=180 intensity=140"
 Plugin "WLED" "status device='Stage Strip'"
-Plugin "WLED" "set_python path='/opt/homebrew/bin/python3'"]]
+Plugin "WLED" "set_timeout ms=3000"]]
     show_message("WLED Help", text)
 end
 
@@ -940,16 +1320,21 @@ local function handle_cli(display_handle, arguments)
         show_help()
         return true
     end
-    if command == "set_python" then
-        local path = params.path
-        if not path or path == "" then
-            show_error("Missing path=...")
+    if command == "set_timeout" then
+        local value = params.ms or params.value
+        if not value or value == "" then
+            show_error("Missing ms=...")
             return true
         end
         local config = load_config()
-        config.settings.python = path
+        local timeout_ms = tonumber(value)
+        if timeout_ms == nil or timeout_ms <= 0 then
+            show_error("Timeout must be a positive number")
+            return true
+        end
+        config.settings.timeout_ms = math.floor(timeout_ms)
         save_config(config)
-        show_success("Saved Python path: " .. path)
+        show_success("Saved timeout: " .. tostring(config.settings.timeout_ms) .. "ms")
         return true
     end
     if command == "list" then
@@ -1193,7 +1578,7 @@ local function interactive_menu(display_handle)
         "Apply effect",
         "Show effects/palettes",
         "Show status",
-        "Set Python path",
+        "Set timeout",
         "Help",
     }
 
@@ -1235,18 +1620,14 @@ local function interactive_menu(display_handle)
         show_choices_ui(display_handle)
     elseif selected == "Show status" then
         status_ui(display_handle)
-    elseif selected == "Set Python path" then
-        set_python_path()
+    elseif selected == "Set timeout" then
+        set_timeout_ms()
     elseif selected == "Help" then
         show_help()
     end
 end
 
 local function main(display_handle, arguments)
-    if not file_exists(BRIDGE_PATH) then
-        show_error("Helper script not found at " .. BRIDGE_PATH)
-        return
-    end
     if arguments and arguments ~= "" then
         handle_cli(display_handle, arguments)
         return
