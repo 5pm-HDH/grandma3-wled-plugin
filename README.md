@@ -7,8 +7,6 @@ The plugin uses:
 - `wled/wled.lua` for the grandMA3 UI, config management, macro command parsing, and direct WLED HTTP/JSON control
 - `wled/wled.xml` as the importable grandMA3 plugin definition
 
-No Python runtime is required for the plugin itself.
-
 ## Features
 
 - manage multiple WLED devices
